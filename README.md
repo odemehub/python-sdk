@@ -544,6 +544,69 @@ Sipariş, abonelik ve link olaylarında para hareketi varsa `transaction_token` 
 
 İlk gönderim olaydan 30 saniye sonra yapılır. Geçit 2xx yanıt alana kadar 60 sn, 5 dk, 15 dk ve 30 dk arayla toplam 5 kez dener; yönlendirmeleri izlemez. Adres panelden kapatılır ya da silinirse otomatik gönderimler durur. Denemeleri biten bildirim panelde ilgili kaydın sayfasından elle yeniden gönderilebilir; elle gönderim beklemeden, aynı `id` ve gövdeyle, bildirim kaydındaki adrese gider.
 
+## İş ortakları
+
+İş ortağı, kendi müşterileri için çalışma alanı açan ve onları kendi uygulamasından yöneten hesaptır. İki anahtar vardır: iş ortağının anahtarıyla (panelde **Ayarlar → İş Ortaklığı**) çalışma alanı açılır, sorulur, modülleri değiştirilir ve silinir; çalışma alanının içindeki her iş o alanın kendi anahtarıyla, bildiğiniz `Client` ile yapılır. `PartnerClient` istekleri `/api/partner/...` adresine aynı imzayla gönderir ve yanıtı iş ortağının gizli anahtarıyla doğrular; çalışma alanı adı verilmez.
+
+```python
+import os
+
+from odemehub import PartnerClient, PartnerOptions
+from odemehub.enums import WebhookEvent
+from odemehub.request import (
+    CreateLogo,
+    CreatePaymentProvider,
+    CreateTeam,
+    CreateWebhookEndpoint,
+    DeleteTeam,
+    RetrieveTeams,
+    UpdateCheckoutDesign,
+    UpdateTeamModules,
+)
+
+partner = PartnerClient(PartnerOptions(
+    base_url="https://sandbox.odemehub.com",
+    api_key=os.environ["ODEMEHUB_PARTNER_API_KEY"],
+    api_secret=os.environ["ODEMEHUB_PARTNER_API_SECRET"],
+))
+
+team = partner.create_team(CreateTeam(
+    name="Örnek Mağaza",
+    timezone="Europe/Istanbul",
+    modules=["api", "orders", "payment_links"],   # sandbox'ta yok sayılır, hepsi açıktır
+)).team
+
+team.slug                 # Çalışma Alanı Kimliği; saklayın
+team.api_key, team.api_secret   # çalışma alanının kendi anahtarları; saklayın
+team.gateway_url, team.is_test, team.modules
+
+client = partner.team_client(team)   # aynı base_url, team=slug, çalışma alanının anahtarları
+
+provider = client.retrieve_providers().providers[0]
+provider.id, [field.key for field in provider.fields]   # her ayar bir de test_ önekiyle gönderilir
+
+account = client.create_payment_provider(CreatePaymentProvider(
+    provider="iyzico",
+    name="iyzico",
+    settings={"test_api_key": "...", "test_api_secret": "..."},
+)).payment_provider
+account.token             # ödemelerde payment_provider_token
+
+client.create_webhook_endpoint(CreateWebhookEndpoint(
+    url="https://magaza.ornek.com/odemehub/webhook",
+    events=[WebhookEvent.ORDER_PAID, WebhookEvent.TRANSACTION_SUCCESSFUL],
+))
+
+logo = client.create_logo(CreateLogo.from_bytes(open("logo.png", "rb").read()))   # JPG/PNG/WEBP, en çok 2 MB
+client.update_checkout_design(UpdateCheckoutDesign(logo=logo.url, accent_color="#0f766e"))
+
+partner.retrieve_teams(RetrieveTeams(page=1))      # sayfalı; pagination.has_more()
+partner.update_team_modules(UpdateTeamModules(slug=team.slug, modules=["api", "orders"]))   # gönderilmeyenler kapanır
+partner.delete_team(DeleteTeam(slug=team.slug))    # geri alınamaz
+```
+
+Çalışma alanının içindeki yeni uçlar — `retrieve_providers()`, `create_payment_provider()`, `retrieve_payment_providers()`, `update_payment_provider()`, `delete_payment_provider()`, `create_webhook_endpoint()`, `retrieve_webhook_endpoints()`, `update_webhook_endpoint()`, `delete_webhook_endpoint()`, `update_team()`, `retrieve_checkout_design()`, `update_checkout_design()` ve `create_logo()` — **yalnızca iş ortağının açtığı çalışma alanlarına açıktır**; diğer çalışma alanları `ForbiddenError` alır. Ödeme hesabının ayarları hiçbir yanıtta dönmez. Logoyu ya da hizmet şartları adresini kaldırmak için `UpdateCheckoutDesign(clear=["logo"])`. Modüller: `api`, `orders`, `subscription`, `payment_links`, `saved_cards`, `bank_transactions`. Sandbox'ta bütün modüller açıktır ve `update_team_modules()` `ForbiddenError` döner.
+
 ## Hatalar
 
 Bütün hatalar `OdemehubError`'dan türer; tek bir `except` hepsini yakalar.
@@ -580,8 +643,19 @@ Sınırlar çalışma alanı başına ve dakikalıktır:
 | --- | --- |
 | 300 istek / dk | bütün uç noktalar |
 | 60 istek / dk | `secure-payment`, `regular-payment`, `refund-payment`, `cancel-payment`, `create-saved-card`, `delete-saved-card` (300'e ek olarak) |
+| 30 istek / dk | `create-logo` (300'e ek olarak) |
+| 60 istek / dk | iş ortağı API'si (`PartnerClient`), iş ortağı başına |
 
 Aşıldığında 429 ve `RateLimitError` döner; `retry_after` kadar bekleyip aynı isteği yeniden gönderin.
+
+## 1.0.8'deki değişiklikler
+
+Eklenenler:
+
+- **İş ortağı istemcisi:** `PartnerClient` ve `PartnerOptions` (`base_url`, `api_key`, `api_secret`, `timeout`; `team` yok); `create_team()`, `retrieve_teams()`, `update_team_modules()`, `delete_team()` ve çalışma alanının `Client`'ını kuran `team_client()`. İstekler `CreateTeam`, `RetrieveTeams`, `UpdateTeamModules`, `DeleteTeam`; yanıtlar `PartnerTeamDetails`, `PartnerTeamList` (`Pagination` ile), `PartnerTeam`, `DeletedTeam`.
+- **Yalnız iş ortağı çalışma alanlarına açık uçlar:** `Client`'ta `retrieve_providers()`, `create_payment_provider()`, `retrieve_payment_providers()`, `update_payment_provider()`, `delete_payment_provider()`, `create_webhook_endpoint()`, `retrieve_webhook_endpoints()`, `update_webhook_endpoint()`, `delete_webhook_endpoint()`, `update_team()`, `retrieve_checkout_design()`, `update_checkout_design()`, `create_logo()`. Yanıtlar `ProviderList` (`Provider`, `ProviderField`), `PaymentProviderDetails`, `PaymentProviderList`, `PaymentProvider`, `DeletedPaymentProvider`, `WebhookEndpointDetails`, `WebhookEndpointList`, `WebhookEndpoint`, `DeletedWebhookEndpoint`, `TeamDetails` (`Team`), `CheckoutDesignDetails` (`CheckoutDesign`), `LogoDetails`. Diğer çalışma alanları `ForbiddenError` alır.
+
+Kırıcı değişiklik yoktur.
 
 ## 1.0.7'deki değişiklikler
 

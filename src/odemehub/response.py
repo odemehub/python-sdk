@@ -1770,3 +1770,420 @@ class BankTransactionList:
             pagination=Pagination.from_body(_object(body.get("pagination"))),
             bank_transactions=[BankTransaction.from_body(_object(entry)) for entry in _list(body.get("bank_transactions"))],
         )
+
+
+
+@dataclass(frozen=True, kw_only=True)
+class ProviderField:
+    """One setting a provider asks for before a payment account may be added for it."""
+
+    #: The key it is sent under in ``settings``; its test twin goes behind a ``test_`` prefix.
+    key: str
+    #: Whether the account's environment needs it.
+    required: bool
+    #: How the panel asks for it: ``text``, or ``select`` from ``options``.
+    type: str
+    #: What the provider calls it.
+    label: str
+    #: For a ``select``, the values it takes, each with what the panel shows
+    #: for it; None for a ``text``.
+    options: dict[str, str] | None
+
+    @classmethod
+    def from_body(cls, provider_field: Body) -> ProviderField:
+        options = provider_field.get("options")
+
+        if isinstance(options, list):
+            options = {str(index): label for index, label in enumerate(options)}
+
+        return cls(
+            key=_string(provider_field.get("key")),
+            required=_boolean(provider_field.get("required")),
+            type=_string(provider_field.get("type")),
+            label=_string(provider_field.get("label")),
+            options={str(value): _string(label) for value, label in options.items()} if isinstance(options, dict) else None,
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class Provider:
+    """A provider a payment account may be added for, and the settings it asks for."""
+
+    #: The provider's id, which ``CreatePaymentProvider.provider`` names it by.
+    id: str
+    title: str
+    #: Whether it is an alternative payment method rather than a virtual POS;
+    #: an alternative one cannot be the team's default account.
+    is_alternative: bool
+    fields: list[ProviderField]
+
+    @classmethod
+    def from_body(cls, provider: Body) -> Provider:
+        return cls(
+            id=_string(provider.get("id")),
+            title=_string(provider.get("title")),
+            is_alternative=_boolean(provider.get("is_alternative")),
+            fields=[ProviderField.from_body(_object(entry)) for entry in _list(provider.get("fields"))],
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ProviderList:
+    """The providers a payment account may be added for."""
+
+    result: Result
+    providers: list[Provider]
+
+    @classmethod
+    def from_body(cls, body: Body) -> ProviderList:
+        return cls(
+            result=Result.from_body(body),
+            providers=[Provider.from_body(_object(entry)) for entry in _list(body.get("providers"))],
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PaymentProvider:
+    """
+    A payment account of the team's, as the gateway shows it: never with
+    the settings it holds.
+    """
+
+    #: The account's token, which a payment names it by in ``payment_provider_token``.
+    token: str
+    name: str
+    #: The provider's id, as ``retrieve_providers()`` lists it.
+    provider: str
+    #: Whether payments nobody routed elsewhere are made with it.
+    is_default: bool
+    created_at: str | None
+
+    @classmethod
+    def from_body(cls, payment_provider: Body) -> PaymentProvider:
+        return cls(
+            token=_string(payment_provider.get("token")),
+            name=_string(payment_provider.get("name")),
+            provider=_string(payment_provider.get("provider")),
+            is_default=_boolean(payment_provider.get("is_default")),
+            created_at=_said(payment_provider.get("created_at")),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PaymentProviderDetails:
+    """A payment account, as the gateway answers when it is added or changed."""
+
+    result: Result
+    payment_provider: PaymentProvider
+
+    @classmethod
+    def from_body(cls, body: Body) -> PaymentProviderDetails:
+        return cls(
+            result=Result.from_body(body),
+            payment_provider=PaymentProvider.from_body(_object(body.get("payment_provider"))),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PaymentProviderList:
+    """Payment accounts asked after. The answer is always a whole list, and an empty one when nothing matched."""
+
+    result: Result
+    payment_providers: list[PaymentProvider]
+
+    @classmethod
+    def from_body(cls, body: Body) -> PaymentProviderList:
+        return cls(
+            result=Result.from_body(body),
+            payment_providers=[PaymentProvider.from_body(_object(entry)) for entry in _list(body.get("payment_providers"))],
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeletedPaymentProvider:
+    """A payment account removed."""
+
+    result: Result
+    #: The token the account had.
+    payment_provider_token: str
+
+    @classmethod
+    def from_body(cls, body: Body) -> DeletedPaymentProvider:
+        return cls(
+            result=Result.from_body(body),
+            payment_provider_token=_string(_object(body.get("payment_provider")).get("token")),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class WebhookEndpoint:
+    """An address the gateway posts the chosen events to."""
+
+    #: The address's token in the gateway; None for an address put down
+    #: before addresses carried one.
+    token: str | None
+    url: str
+    #: The events it is sent.
+    events: list[WebhookEvent | str]
+    #: Whether it is sent anything.
+    is_active: bool
+    created_at: str | None
+
+    @classmethod
+    def from_body(cls, webhook_endpoint: Body) -> WebhookEndpoint:
+        return cls(
+            token=_said(webhook_endpoint.get("token")),
+            url=_string(webhook_endpoint.get("url")),
+            events=[_known(WebhookEvent, event) for event in _list(webhook_endpoint.get("events"))],
+            is_active=_boolean(webhook_endpoint.get("is_active")),
+            created_at=_said(webhook_endpoint.get("created_at")),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class WebhookEndpointDetails:
+    """A webhook address, as the gateway answers when it is put down or changed."""
+
+    result: Result
+    webhook_endpoint: WebhookEndpoint
+
+    @classmethod
+    def from_body(cls, body: Body) -> WebhookEndpointDetails:
+        return cls(
+            result=Result.from_body(body),
+            webhook_endpoint=WebhookEndpoint.from_body(_object(body.get("webhook_endpoint"))),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class WebhookEndpointList:
+    """Webhook addresses asked after. The answer is always a whole list, and an empty one when nothing matched."""
+
+    result: Result
+    webhook_endpoints: list[WebhookEndpoint]
+
+    @classmethod
+    def from_body(cls, body: Body) -> WebhookEndpointList:
+        return cls(
+            result=Result.from_body(body),
+            webhook_endpoints=[WebhookEndpoint.from_body(_object(entry)) for entry in _list(body.get("webhook_endpoints"))],
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeletedWebhookEndpoint:
+    """A webhook address taken away."""
+
+    result: Result
+    #: The token the address had.
+    webhook_endpoint_token: str
+
+    @classmethod
+    def from_body(cls, body: Body) -> DeletedWebhookEndpoint:
+        return cls(
+            result=Result.from_body(body),
+            webhook_endpoint_token=_string(_object(body.get("webhook_endpoint")).get("token")),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class Team:
+    """The team, as its own gateway shows it."""
+
+    #: The team's ten-digit number, the one in its gateway address.
+    slug: str
+    name: str
+    #: The IANA timezone its days are counted in, e.g. ``Europe/Istanbul``.
+    timezone: str
+
+    @classmethod
+    def from_body(cls, team: Body) -> Team:
+        return cls(
+            slug=_string(team.get("slug")),
+            name=_string(team.get("name")),
+            timezone=_string(team.get("timezone")),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class TeamDetails:
+    """The team, as the gateway answers when it is changed."""
+
+    result: Result
+    team: Team
+
+    @classmethod
+    def from_body(cls, body: Body) -> TeamDetails:
+        return cls(
+            result=Result.from_body(body),
+            team=Team.from_body(_object(body.get("team"))),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckoutDesign:
+    """
+    How the team's checkout page is dressed. The fixed sets — layout, font,
+    form style, submit type, payment method style — are read as the plain
+    strings the gateway sends.
+    """
+
+    #: The logo's address; None when the page shows none.
+    logo: str | None
+    #: ``standard`` or ``card``.
+    layout: str
+    is_reversed: bool
+    #: ``#rrggbb``.
+    summary_color: str
+    #: ``#rrggbb``.
+    accent_color: str
+    font: str
+    #: ``rounded``, ``rectangular`` or ``pill``.
+    form_style: str
+    takes_coupons: bool
+    offers_shipping_methods: bool
+    #: ``auto``, ``pay``, ``book``, ``donate`` or ``subscribe``.
+    submit_type: str
+    #: ``list`` or ``tabs``.
+    payment_method_style: str
+    requires_terms: bool
+    terms_url: str | None
+    takes_company: bool
+
+    @classmethod
+    def from_body(cls, checkout_design: Body) -> CheckoutDesign:
+        return cls(
+            logo=_said(checkout_design.get("logo")),
+            layout=_string(checkout_design.get("layout")),
+            is_reversed=_boolean(checkout_design.get("is_reversed")),
+            summary_color=_string(checkout_design.get("summary_color")),
+            accent_color=_string(checkout_design.get("accent_color")),
+            font=_string(checkout_design.get("font")),
+            form_style=_string(checkout_design.get("form_style")),
+            takes_coupons=_boolean(checkout_design.get("takes_coupons")),
+            offers_shipping_methods=_boolean(checkout_design.get("offers_shipping_methods")),
+            submit_type=_string(checkout_design.get("submit_type")),
+            payment_method_style=_string(checkout_design.get("payment_method_style")),
+            requires_terms=_boolean(checkout_design.get("requires_terms")),
+            terms_url=_said(checkout_design.get("terms_url")),
+            takes_company=_boolean(checkout_design.get("takes_company")),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckoutDesignDetails:
+    """The team's checkout design, as it now stands."""
+
+    result: Result
+    checkout_design: CheckoutDesign
+
+    @classmethod
+    def from_body(cls, body: Body) -> CheckoutDesignDetails:
+        return cls(
+            result=Result.from_body(body),
+            checkout_design=CheckoutDesign.from_body(_object(body.get("checkout_design"))),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class LogoDetails:
+    """A logo kept for the checkout page, to be set as ``logo`` with ``update_checkout_design()``."""
+
+    result: Result
+    #: The address the logo is kept at.
+    url: str
+
+    @classmethod
+    def from_body(cls, body: Body) -> LogoDetails:
+        return cls(
+            result=Result.from_body(body),
+            url=_string(_object(body.get("logo")).get("url")),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PartnerTeam:
+    """
+    One of the partner's teams, as the partner API shows it: with
+    everything an application needs to reach the team's own gateway. The
+    credentials are kept out of ``repr()``; ``PartnerClient.team_client()``
+    builds a gateway client from them.
+    """
+
+    #: The team's ten-digit number, the one in its gateway address.
+    slug: str
+    name: str
+    #: The IANA timezone its days are counted in, e.g. ``Europe/Istanbul``.
+    timezone: str
+    #: Whether payments on it are test ones.
+    is_test: bool
+    #: The modules it has on, e.g. ``api``, ``orders``, ``subscription``.
+    modules: list[str]
+    #: The team's gateway address, e.g. ``https://app.odemehub.com/api/1000000001/gateway``.
+    gateway_url: str
+    api_key: str = field(repr=False)
+    api_secret: str = field(repr=False)
+    created_at: str | None
+
+    @classmethod
+    def from_body(cls, team: Body) -> PartnerTeam:
+        return cls(
+            slug=_string(team.get("slug")),
+            name=_string(team.get("name")),
+            timezone=_string(team.get("timezone")),
+            is_test=_boolean(team.get("is_test")),
+            modules=[_string(module) for module in _list(team.get("modules"))],
+            gateway_url=_string(team.get("gateway_url")),
+            api_key=_string(team.get("api_key")),
+            api_secret=_string(team.get("api_secret")),
+            created_at=_said(team.get("created_at")),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PartnerTeamDetails:
+    """One of the partner's teams, as the partner API answers when it is opened or its modules are switched."""
+
+    result: Result
+    team: PartnerTeam
+
+    @classmethod
+    def from_body(cls, body: Body) -> PartnerTeamDetails:
+        return cls(
+            result=Result.from_body(body),
+            team=PartnerTeam.from_body(_object(body.get("team"))),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PartnerTeamList:
+    """The partner's teams asked after, a page at a time, oldest first, and an empty page when nothing matched."""
+
+    result: Result
+    teams: list[PartnerTeam]
+    #: Which page this is; ask for ``page + 1`` while ``has_more()``.
+    pagination: Pagination
+
+    @classmethod
+    def from_body(cls, body: Body) -> PartnerTeamList:
+        return cls(
+            result=Result.from_body(body),
+            teams=[PartnerTeam.from_body(_object(entry)) for entry in _list(body.get("teams"))],
+            pagination=Pagination.from_body(_object(body.get("pagination"))),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeletedTeam:
+    """One of the partner's teams, deleted for good."""
+
+    result: Result
+    #: The slug the team had.
+    slug: str
+
+    @classmethod
+    def from_body(cls, body: Body) -> DeletedTeam:
+        return cls(
+            result=Result.from_body(body),
+            slug=_string(_object(body.get("team")).get("slug")),
+        )

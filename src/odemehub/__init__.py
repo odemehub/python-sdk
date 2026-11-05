@@ -1,7 +1,7 @@
 """ödemehub ödeme geçidi için Python istemcisi."""
 
 from . import enums, request, response
-from .client import Client, HttpResponse, Options, Transport, UrllibTransport
+from .client import Client, HttpResponse, Options, PartnerClient, PartnerOptions, Transport, UrllibTransport
 from .errors import (
     AuthenticationError,
     ForbiddenError,
@@ -23,6 +23,8 @@ __all__ = [
     "NotFoundError",
     "OdemehubError",
     "Options",
+    "PartnerClient",
+    "PartnerOptions",
     "RateLimitError",
     "Signature",
     "SignatureError",

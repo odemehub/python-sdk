@@ -22,17 +22,19 @@ class AuthenticationError(OdemehubError):
 class ForbiddenError(OdemehubError):
     """
     The credentials were fine but the team may not do this (HTTP 403): it
-    has an unpaid balance, or the module the endpoint belongs to is turned
-    off. The message says which. ödemehub turns modules on; get in touch to
-    have one opened.
+    has an unpaid balance, the module the endpoint belongs to is turned
+    off, or the endpoint is open only to the teams a partner opened. The
+    message says which. ödemehub turns modules on; get in touch to have one
+    opened.
     """
 
 
 class NotFoundError(OdemehubError):
     """
     The record the request names by its token is not there (HTTP 404): no
-    payment, order, payment link, subscription, kept card or bank account
-    of the team's carries that token. Somebody else's record is answered
+    payment, order, payment link, subscription, kept card, bank account,
+    payment account or webhook address of the team's carries that token,
+    or, on the partner API, no team of the partner's carries that slug. Somebody else's record is answered
     the same way. Only a change, a removal, a refund or a cancellation is
     answered so; asking after records by token, reference or days finds
     nothing and answers with an empty list instead.

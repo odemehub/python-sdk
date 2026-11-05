@@ -10,12 +10,13 @@ There is one request per endpoint, named after it: ``create-order`` is
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, ClassVar
 
-from .enums import AmountType, Currency, CurrencyType, Period, SubscriptionStatus, TaxMode
+from .enums import AmountType, Currency, CurrencyType, Period, SubscriptionStatus, TaxMode, WebhookEvent
 
 Body = dict[str, Any]
 
@@ -1129,3 +1130,442 @@ class RetrieveBankTransactions(Message):
             "page": self.page,
             "per_page": self.per_page,
         })
+
+
+# Payment accounts ----------------------------------------------------------
+#
+# The payment account, webhook address, team and checkout requests below are
+# taken only from the teams a partner opened, with the team's own
+# credentials; any other team is answered with ForbiddenError.
+
+
+@dataclass(frozen=True, kw_only=True)
+class RetrieveProviders(Message):
+    """
+    The providers a payment account may be added for, each with the
+    settings it asks for. Nothing goes in the body.
+    """
+
+    endpoint: ClassVar[str] = "retrieve-providers"
+
+    def to_body(self) -> Body:
+        return {}
+
+
+@dataclass(frozen=True, kw_only=True)
+class CreatePaymentProvider(Message):
+    """
+    A payment account added for one of the providers. Every setting a
+    provider lists is sent twice: under its own key for live payments and
+    behind a ``test_`` prefix for test ones; the ones the team's current
+    environment needs are required. The settings hold the account's
+    secrets: they are kept out of ``repr()`` and no answer carries them
+    back.
+    """
+
+    endpoint: ClassVar[str] = "create-payment-provider"
+
+    #: The provider's id, as ``retrieve_providers()`` lists it.
+    provider: str
+    #: What the account is called in the panel.
+    name: str
+    #: The settings, keyed the way ``retrieve_providers()`` lists them, the
+    #: test ones behind a ``test_`` prefix.
+    settings: Mapping[str, str | None] | None = field(default=None, repr=False)
+
+    def to_body(self) -> Body:
+        return {
+            "payment_provider": _said({
+                "provider": self.provider,
+                "name": self.name,
+                "settings": None if self.settings is None else dict(self.settings),
+            }),
+        }
+
+
+@dataclass(frozen=True, kw_only=True)
+class RetrievePaymentProviders(Message):
+    """
+    Payment accounts asked after: the ones whose tokens are given, or every
+    account of the team's when none are. A token that is not the team's
+    finds nothing. The answer is always a whole list; it is not paged.
+    """
+
+    endpoint: ClassVar[str] = "retrieve-payment-providers"
+
+    #: The accounts' tokens, at most fifty. Left out, every account.
+    tokens: Sequence[str] | None = None
+
+    def to_body(self) -> Body:
+        return _said({"tokens": None if self.tokens is None else list(self.tokens)})
+
+
+@dataclass(frozen=True, kw_only=True)
+class UpdatePaymentProvider(Message):
+    """
+    A change to a payment account, named by its token in the address and
+    again in the body: its name, the settings that are sent, the rest
+    staying as they are, or its being made the team's default. Its provider
+    does not change.
+    """
+
+    endpoint: ClassVar[str] = "update-payment-provider"
+
+    #: The account's token in the gateway.
+    token: str
+    name: str | None = None
+    #: Only the settings that change, keyed the way ``retrieve_providers()``
+    #: lists them, the test ones behind a ``test_`` prefix.
+    settings: Mapping[str, str | None] | None = field(default=None, repr=False)
+    #: True makes it the team's default in place of the one there was; an
+    #: account stops being the default only when another is made it.
+    #: Alternative payment methods cannot be the default. Left out, it is
+    #: not sent.
+    is_default: bool | None = None
+
+    def path(self) -> str:
+        return f"{self.endpoint}/{self.token}"
+
+    def to_body(self) -> Body:
+        return {
+            "token": self.token,
+            "payment_provider": _said({
+                "name": self.name,
+                "settings": None if self.settings is None else dict(self.settings),
+                "is_default": self.is_default,
+            }),
+        }
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeletePaymentProvider(Message):
+    """Removing a payment account."""
+
+    endpoint: ClassVar[str] = "delete-payment-provider"
+
+    #: The account's token in the gateway.
+    token: str
+
+    def path(self) -> str:
+        return f"{self.endpoint}/{self.token}"
+
+    def to_body(self) -> Body:
+        return {"token": self.token}
+
+
+# Webhook addresses ---------------------------------------------------------
+
+
+@dataclass(frozen=True, kw_only=True)
+class CreateWebhookEndpoint(Message):
+    """
+    An address the gateway posts the chosen events to, signed with the
+    team's own secret as every webhook is. An address is put down once per
+    team, and only the events of the modules the team uses are taken.
+    """
+
+    endpoint: ClassVar[str] = "create-webhook-endpoint"
+
+    #: A public http or https address.
+    url: str
+    #: The events it is sent, at least one.
+    events: Sequence[WebhookEvent | str]
+    #: Whether it is sent anything. Left out, it is not sent and the address
+    #: is switched on.
+    is_active: bool | None = None
+
+    def to_body(self) -> Body:
+        return {
+            "webhook_endpoint": _said({
+                "url": self.url,
+                "events": [_value(event) for event in self.events],
+                "is_active": self.is_active,
+            }),
+        }
+
+
+@dataclass(frozen=True, kw_only=True)
+class RetrieveWebhookEndpoints(Message):
+    """
+    Webhook addresses asked after: the ones whose tokens are given, or
+    every address of the team's when none are. A token that is not the
+    team's finds nothing. The answer is always a whole list; it is not
+    paged.
+    """
+
+    endpoint: ClassVar[str] = "retrieve-webhook-endpoints"
+
+    #: The addresses' tokens, at most fifty. Left out, every address.
+    tokens: Sequence[str] | None = None
+
+    def to_body(self) -> Body:
+        return _said({"tokens": None if self.tokens is None else list(self.tokens)})
+
+
+@dataclass(frozen=True, kw_only=True)
+class UpdateWebhookEndpoint(Message):
+    """
+    A change to a webhook address, named by its token in the address and
+    again in the body. Only what is sent is written; events sent replace
+    every event there was.
+    """
+
+    endpoint: ClassVar[str] = "update-webhook-endpoint"
+
+    #: The address's token in the gateway.
+    token: str
+    url: str | None = None
+    events: Sequence[WebhookEvent | str] | None = None
+    is_active: bool | None = None
+
+    def path(self) -> str:
+        return f"{self.endpoint}/{self.token}"
+
+    def to_body(self) -> Body:
+        return {
+            "token": self.token,
+            "webhook_endpoint": _said({
+                "url": self.url,
+                "events": None if self.events is None else [_value(event) for event in self.events],
+                "is_active": self.is_active,
+            }),
+        }
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeleteWebhookEndpoint(Message):
+    """Taking a webhook address away."""
+
+    endpoint: ClassVar[str] = "delete-webhook-endpoint"
+
+    #: The address's token in the gateway.
+    token: str
+
+    def path(self) -> str:
+        return f"{self.endpoint}/{self.token}"
+
+    def to_body(self) -> Body:
+        return {"token": self.token}
+
+
+# The team and its checkout -------------------------------------------------
+
+
+@dataclass(frozen=True, kw_only=True)
+class UpdateTeam(Message):
+    """
+    A change to the team itself: its name, or the timezone its days are
+    counted in. Only what is sent is written; a change that sends neither
+    is turned down.
+    """
+
+    endpoint: ClassVar[str] = "update-team"
+
+    name: str | None = None
+    #: An IANA timezone, e.g. ``Europe/Istanbul``.
+    timezone: str | None = None
+
+    def to_body(self) -> Body:
+        return {
+            "team": _said({
+                "name": self.name,
+                "timezone": self.timezone,
+            }),
+        }
+
+
+@dataclass(frozen=True, kw_only=True)
+class RetrieveCheckoutDesign(Message):
+    """How the team's checkout page is dressed. Nothing goes in the body."""
+
+    endpoint: ClassVar[str] = "retrieve-checkout-design"
+
+    def to_body(self) -> Body:
+        return {}
+
+
+@dataclass(frozen=True, kw_only=True)
+class UpdateCheckoutDesign(Message):
+    """
+    A change to how the team's checkout page is dressed. Only what is sent
+    is written; a team that has never set its design starts from the
+    defaults for what is left out. Asking for terms (``requires_terms``)
+    needs a terms address, sent now or set before.
+    """
+
+    endpoint: ClassVar[str] = "update-checkout-design"
+
+    #: The address ``create_logo()`` answered with.
+    logo: str | None = None
+    #: ``standard`` or ``card``.
+    layout: str | None = None
+    #: Whether the summary and the form swap sides.
+    is_reversed: bool | None = None
+    #: A colour as ``#rrggbb``.
+    summary_color: str | None = None
+    #: A colour as ``#rrggbb``.
+    accent_color: str | None = None
+    #: ``default``, or one of the fonts the panel offers, e.g. ``inter``, ``roboto``.
+    font: str | None = None
+    #: ``rounded``, ``rectangular`` or ``pill``.
+    form_style: str | None = None
+    takes_coupons: bool | None = None
+    offers_shipping_methods: bool | None = None
+    #: What the pay button says: ``auto``, ``pay``, ``book``, ``donate`` or ``subscribe``.
+    submit_type: str | None = None
+    #: ``list`` or ``tabs``.
+    payment_method_style: str | None = None
+    #: Whether the payer has to accept the terms at ``terms_url``.
+    requires_terms: bool | None = None
+    #: A public http or https address.
+    terms_url: str | None = None
+    #: Whether the payer may be billed as a company.
+    takes_company: bool | None = None
+    #: Fields to set to nothing: logo, terms_url.
+    clear: Sequence[str] = ()
+
+    def to_body(self) -> Body:
+        return {
+            "checkout_design": _cleared(_said({
+                "logo": self.logo,
+                "layout": self.layout,
+                "is_reversed": self.is_reversed,
+                "summary_color": self.summary_color,
+                "accent_color": self.accent_color,
+                "font": self.font,
+                "form_style": self.form_style,
+                "takes_coupons": self.takes_coupons,
+                "offers_shipping_methods": self.offers_shipping_methods,
+                "submit_type": self.submit_type,
+                "payment_method_style": self.payment_method_style,
+                "requires_terms": self.requires_terms,
+                "terms_url": self.terms_url,
+                "takes_company": self.takes_company,
+            }), self.clear),
+        }
+
+
+@dataclass(frozen=True, kw_only=True)
+class CreateLogo(Message):
+    """
+    A logo picture kept for the checkout page: JPG, PNG or WEBP, at most
+    2 MB and 3000 pixels a side, sent as base64 text. It is not shown
+    until its address is set as ``logo`` with ``update_checkout_design()``.
+    """
+
+    endpoint: ClassVar[str] = "create-logo"
+
+    #: The picture as base64, bare or as a ``data:image/png;base64,...`` address.
+    content: str = field(repr=False)
+
+    @classmethod
+    def from_bytes(cls, picture: bytes) -> CreateLogo:
+        """The request for a picture read as raw bytes, e.g. ``Path("logo.png").read_bytes()``."""
+        return cls(content=base64.b64encode(picture).decode("ascii"))
+
+    def to_body(self) -> Body:
+        return {"logo": {"content": self.content}}
+
+
+# Partner -------------------------------------------------------------------
+#
+# Sent with ``PartnerClient`` under the partner's own credentials, to
+# ``/api/partner/{endpoint}``. A team is named by its slug, the ten-digit
+# number its gateway address carries.
+
+
+@dataclass(frozen=True, kw_only=True)
+class CreateTeam(Message):
+    """
+    A team the partner opens and owns. Everything may be left out; what is
+    left out is the gateway's default. In the sandbox every module is on
+    and the modules sent are not read.
+    """
+
+    endpoint: ClassVar[str] = "create-team"
+
+    name: str | None = None
+    #: An IANA timezone, e.g. ``Europe/Istanbul``.
+    timezone: str | None = None
+    #: The modules it starts with: api, orders, subscription,
+    #: payment_links, saved_cards, bank_transactions.
+    modules: Sequence[str] | None = None
+
+    def to_body(self) -> Body:
+        team = _said({
+            "name": self.name,
+            "timezone": self.timezone,
+            "modules": None if self.modules is None else list(self.modules),
+        })
+
+        return {"team": team} if team else {}
+
+
+@dataclass(frozen=True, kw_only=True)
+class RetrieveTeams(Message):
+    """
+    The partner's teams asked after: the ones whose slugs are given, or
+    every team it opened when none are, a page at a time, oldest first. A
+    slug that is not one of its teams finds nothing.
+    """
+
+    endpoint: ClassVar[str] = "retrieve-teams"
+
+    #: The teams' slugs, at most 250.
+    slugs: Sequence[str] | None = None
+    #: The page, from 1. Left out, the first.
+    page: int | None = None
+    #: How many teams a page holds, at most 250. Left out, 50 when ``page``
+    #: is given and 250 when it is not.
+    per_page: int | None = None
+
+    def to_body(self) -> Body:
+        return _said({
+            "slugs": None if self.slugs is None else list(self.slugs),
+            "page": self.page,
+            "per_page": self.per_page,
+        })
+
+
+@dataclass(frozen=True, kw_only=True)
+class UpdateTeamModules(Message):
+    """
+    The modules a team is to have on, named by its slug in the address and
+    again in the body: the ones sent are turned on and every other module
+    the partner switches is turned off; the ones only ödemehub switches stay
+    as they are. A module something still leans on is not turned off. In
+    the sandbox every module is on and none can be switched.
+    """
+
+    endpoint: ClassVar[str] = "update-team-modules"
+
+    #: The team's slug.
+    slug: str
+    #: api, orders, subscription, payment_links, saved_cards,
+    #: bank_transactions. Always sent; empty turns every one of them off.
+    modules: Sequence[str]
+
+    def path(self) -> str:
+        return f"{self.endpoint}/{self.slug}"
+
+    def to_body(self) -> Body:
+        return {
+            "slug": self.slug,
+            "modules": list(self.modules),
+        }
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeleteTeam(Message):
+    """Deleting a team for good, with everything in it."""
+
+    endpoint: ClassVar[str] = "delete-team"
+
+    #: The team's slug.
+    slug: str
+
+    def path(self) -> str:
+        return f"{self.endpoint}/{self.slug}"
+
+    def to_body(self) -> Body:
+        return {"slug": self.slug}

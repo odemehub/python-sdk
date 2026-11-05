@@ -53,6 +53,31 @@ class Options:
         return self.base_url.rstrip("/") + self.path(endpoint)
 
 
+@dataclass(frozen=True, kw_only=True)
+class PartnerOptions:
+    """
+    The address the partner API is reached at and the partner's own
+    credentials, from the İş Ortağı page. A partner's pair opens only the
+    partner's endpoints, never a team's gateway, and no team is named in
+    the address.
+    """
+
+    #: The address the application is served from, e.g. https://sandbox.odemehub.com while building and https://app.odemehub.com once live.
+    base_url: str
+    api_key: str = field(repr=False)
+    api_secret: str = field(repr=False)
+    #: How long a request may take, in seconds.
+    timeout: float = 60.0
+
+    def path(self, endpoint: str) -> str:
+        """The path of a partner endpoint, as it is signed: with its leading slash and nothing in front of it."""
+        return f"/api/partner/{endpoint}"
+
+    def url(self, endpoint: str) -> str:
+        """The full address of a partner endpoint."""
+        return self.base_url.rstrip("/") + self.path(endpoint)
+
+
 @dataclass(frozen=True)
 class HttpResponse:
     """What came back over the wire, before anything is made of it."""
@@ -92,7 +117,149 @@ class UrllibTransport:
             return HttpResponse(answer.code, dict(answer.headers.items()), answer.read())
 
 
-class Client:
+class _SignedClient:
+    """
+    What the gateway client and the partner client share: a request leaves
+    signed with the holder's secret, and an answer is believed only once
+    its signature is checked against the same secret, over the method and
+    path of the request it answers. Only the address and the pair of
+    credentials differ between the two.
+    """
+
+    #: The header the API key travels in.
+    API_KEY_HEADER = "X-Api-Key"
+
+    def __init__(self, options: Options | PartnerOptions, transport: Transport | None = None) -> None:
+        self._options = options
+        self._transport = transport or UrllibTransport()
+        self._signature = Signature(options.api_secret)
+
+    # The wire --------------------------------------------------------------
+
+    def _send(self, message: request.Message) -> Body:
+        """
+        Sign what is being asked for, hand it to the gateway and read the
+        answer back. The body is signed exactly as it is sent, byte for byte,
+        so it is written once and used for both.
+        """
+        endpoint = message.path()
+        path = self._options.path(endpoint)
+        payload = json.dumps(message.to_body(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+        headers = {
+            self.API_KEY_HEADER: self._options.api_key,
+            **self._signature.headers("POST", path, payload),
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        }
+
+        try:
+            answer = self._transport.send("POST", self._options.url(endpoint), headers, payload, self._options.timeout)
+        except (OSError, http.client.HTTPException) as error:
+            raise TransportError(f"Ödeme geçidine ulaşılamadı: {error}") from error
+
+        return self._read(answer, "POST", path)
+
+    def _read(self, answer: HttpResponse, method: str, path: str) -> Body:
+        """
+        Read the answer. An outcome is answered with 200 and signed, however
+        the payment itself turned out: a payment the provider declined is an
+        outcome like any other and comes back rather than being raised. The
+        signature is checked over the method and path of the request and the
+        answer's own moment and body.
+
+        Anything else is a refusal — the request never became an outcome —
+        and the status says which kind. The gateway signs most of those too,
+        but a signature does not make a refusal an outcome, so the status is
+        read first.
+        """
+        payload = answer.body.decode("utf-8", errors="replace")
+
+        if answer.status == 200:
+            verified = self._signature.verify(
+                method,
+                path,
+                answer.body,
+                answer.header(Signature.TIMESTAMP_HEADER) or None,
+                answer.header(Signature.HEADER) or None,
+            )
+
+            if not verified:
+                raise SignatureError("Yanıtın imzası doğrulanamadı; yanıt ödeme geçidinden gelmemiş olabilir.")
+
+            return self._decode(payload, answer.status)
+
+        message, errors = self._refusal(payload)
+
+        if answer.status == 401:
+            raise AuthenticationError(message)
+
+        if answer.status == 403:
+            raise ForbiddenError(message)
+
+        if answer.status == 404:
+            raise NotFoundError(message)
+
+        if answer.status == 422:
+            raise ValidationError(message, errors)
+
+        if answer.status == 429:
+            raise RateLimitError(message, self._retry_after(answer))
+
+        raise UnexpectedResponseError(message, answer.status)
+
+    @staticmethod
+    def _retry_after(answer: HttpResponse) -> int | None:
+        """How long the gateway asked to wait before trying again, in seconds."""
+        value = answer.header("Retry-After")
+
+        return int(value) if value is not None and value.isdigit() else None
+
+    def _refusal(self, payload: str) -> tuple[str, dict[str, list[str]]]:
+        """
+        What a refusal says. The gateway answers in the one shape it answers
+        everything in, so what went wrong and which fields it is about are
+        found under ``result``.
+        """
+        body = self._parse(payload) or {}
+        result = body.get("result") if isinstance(body.get("result"), dict) else {}
+
+        if isinstance(result.get("message"), str):
+            message = result["message"]
+        elif isinstance(body.get("message"), str):
+            message = body["message"]
+        else:
+            message = "Ödeme geçidi isteği reddetti."
+
+        if isinstance(result.get("errors"), dict):
+            errors = result["errors"]
+        elif isinstance(body.get("errors"), dict):
+            errors = body["errors"]
+        else:
+            errors = {}
+
+        return message, errors
+
+    def _decode(self, payload: str, status: int) -> Body:
+        """Read a body the signature has already vouched for."""
+        body = self._parse(payload)
+
+        if body is None:
+            raise UnexpectedResponseError(f"Ödeme geçidi {status} durumuyla okunamayan bir yanıt döndü.", status)
+
+        return body
+
+    @staticmethod
+    def _parse(payload: str) -> Body | None:
+        try:
+            body = json.loads(payload)
+        except ValueError:
+            return None
+
+        return body if isinstance(body, dict) else None
+
+
+class Client(_SignedClient):
     """
     Every request leaves signed with the team's secret and every answer is
     checked against it, so both sides can tell the other is really who it
@@ -102,13 +269,10 @@ class Client:
     ``create_order()``, and takes a ``request.CreateOrder``.
     """
 
-    #: The header the API key travels in.
-    API_KEY_HEADER = "X-Api-Key"
+    _options: Options
 
     def __init__(self, options: Options, transport: Transport | None = None) -> None:
-        self._options = options
-        self._transport = transport or UrllibTransport()
-        self._signature = Signature(options.api_secret)
+        super().__init__(options, transport)
 
     # Payments --------------------------------------------------------------
 
@@ -295,6 +459,76 @@ class Client:
         """
         return response.BankTransactionList.from_body(self._send(bank_transactions))
 
+    # Payment accounts ------------------------------------------------------
+    #
+    # This section and the two below are open only to the teams a partner
+    # opened; any other team is answered with ForbiddenError.
+
+    def retrieve_providers(self, providers: request.RetrieveProviders | None = None) -> response.ProviderList:
+        """The providers a payment account may be added for, each with the settings it asks for."""
+        return response.ProviderList.from_body(self._send(providers or request.RetrieveProviders()))
+
+    def create_payment_provider(self, payment_provider: request.CreatePaymentProvider) -> response.PaymentProviderDetails:
+        """
+        Add a payment account. Whether the provider takes the settings is not
+        asked here; the first payment made with the account finds out.
+        """
+        return response.PaymentProviderDetails.from_body(self._send(payment_provider))
+
+    def retrieve_payment_providers(self, payment_providers: request.RetrievePaymentProviders | None = None) -> response.PaymentProviderList:
+        """Payment accounts as they stand — by token, or every account of the team's when none is named."""
+        return response.PaymentProviderList.from_body(self._send(payment_providers or request.RetrievePaymentProviders()))
+
+    def update_payment_provider(self, payment_provider: request.UpdatePaymentProvider) -> response.PaymentProviderDetails:
+        """Rename a payment account, change any of its settings, or make it the team's default."""
+        return response.PaymentProviderDetails.from_body(self._send(payment_provider))
+
+    def delete_payment_provider(self, payment_provider: request.DeletePaymentProvider) -> response.DeletedPaymentProvider:
+        """Remove a payment account."""
+        return response.DeletedPaymentProvider.from_body(self._send(payment_provider))
+
+    # Webhook addresses -----------------------------------------------------
+
+    def create_webhook_endpoint(self, webhook_endpoint: request.CreateWebhookEndpoint) -> response.WebhookEndpointDetails:
+        """Put down an address the gateway posts the chosen events to, signed with the team's secret."""
+        return response.WebhookEndpointDetails.from_body(self._send(webhook_endpoint))
+
+    def retrieve_webhook_endpoints(self, webhook_endpoints: request.RetrieveWebhookEndpoints | None = None) -> response.WebhookEndpointList:
+        """Webhook addresses as they stand — by token, or every address of the team's when none is named."""
+        return response.WebhookEndpointList.from_body(self._send(webhook_endpoints or request.RetrieveWebhookEndpoints()))
+
+    def update_webhook_endpoint(self, webhook_endpoint: request.UpdateWebhookEndpoint) -> response.WebhookEndpointDetails:
+        """Change a webhook address, its events, or switch it on or off. Only what is sent is written."""
+        return response.WebhookEndpointDetails.from_body(self._send(webhook_endpoint))
+
+    def delete_webhook_endpoint(self, webhook_endpoint: request.DeleteWebhookEndpoint) -> response.DeletedWebhookEndpoint:
+        """Take a webhook address away."""
+        return response.DeletedWebhookEndpoint.from_body(self._send(webhook_endpoint))
+
+    # The team and its checkout ---------------------------------------------
+
+    def update_team(self, team: request.UpdateTeam) -> response.TeamDetails:
+        """Rename the team, or give it another timezone. Only what is sent is written."""
+        return response.TeamDetails.from_body(self._send(team))
+
+    def retrieve_checkout_design(self, checkout_design: request.RetrieveCheckoutDesign | None = None) -> response.CheckoutDesignDetails:
+        """How the team's checkout page is dressed."""
+        return response.CheckoutDesignDetails.from_body(self._send(checkout_design or request.RetrieveCheckoutDesign()))
+
+    def update_checkout_design(self, checkout_design: request.UpdateCheckoutDesign) -> response.CheckoutDesignDetails:
+        """
+        Change how the team's checkout page is dressed; every payer sees it
+        from the next page they open. Only what is sent is written.
+        """
+        return response.CheckoutDesignDetails.from_body(self._send(checkout_design))
+
+    def create_logo(self, logo: request.CreateLogo) -> response.LogoDetails:
+        """
+        Keep a logo picture for the checkout page. It is not shown until its
+        address is set as ``logo`` with ``update_checkout_design()``.
+        """
+        return response.LogoDetails.from_body(self._send(logo))
+
     # Webhooks --------------------------------------------------------------
 
     def webhook(self, method: str, path: str, payload: str | bytes, timestamp: str | None, signature: str | None) -> response.Webhook:
@@ -327,126 +561,62 @@ class Client:
         """
         return self._signature.verify(method, path, payload, timestamp, signature)
 
-    # The wire --------------------------------------------------------------
 
-    def _send(self, message: request.Message) -> Body:
+class PartnerClient(_SignedClient):
+    """
+    The partner API, reached with the partner's own credentials rather than
+    a team's: it opens the partner's teams, asks after them, switches their
+    modules and deletes them. Requests and answers are signed exactly the
+    way the gateway's are, with the partner's secret.
+
+    Everything done inside a team — payment accounts, webhook addresses,
+    the checkout page, payments — goes through that team's own gateway,
+    with the credentials every team here comes back with; ``team_client()``
+    builds a ``Client`` from them.
+    """
+
+    _options: PartnerOptions
+
+    def __init__(self, options: PartnerOptions, transport: Transport | None = None) -> None:
+        super().__init__(options, transport)
+
+    def create_team(self, team: request.CreateTeam | None = None) -> response.PartnerTeamDetails:
         """
-        Sign what is being asked for, hand it to the gateway and read the
-        answer back. The body is signed exactly as it is sent, byte for byte,
-        so it is written once and used for both.
+        Open a team the partner owns, with the modules asked for, at no
+        charge. Every call opens a new team; keep the slug and the
+        credentials that come back.
         """
-        endpoint = message.path()
-        path = self._options.path(endpoint)
-        payload = json.dumps(message.to_body(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return response.PartnerTeamDetails.from_body(self._send(team or request.CreateTeam()))
 
-        headers = {
-            self.API_KEY_HEADER: self._options.api_key,
-            **self._signature.headers("POST", path, payload),
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-        }
+    def retrieve_teams(self, teams: request.RetrieveTeams | None = None) -> response.PartnerTeamList:
+        """The partner's teams — by slug, or every team it opened — a page at a time, oldest first."""
+        return response.PartnerTeamList.from_body(self._send(teams or request.RetrieveTeams()))
 
-        try:
-            answer = self._transport.send("POST", self._options.url(endpoint), headers, payload, self._options.timeout)
-        except (OSError, http.client.HTTPException) as error:
-            raise TransportError(f"Ödeme geçidine ulaşılamadı: {error}") from error
-
-        return self._read(answer, "POST", path)
-
-    def _read(self, answer: HttpResponse, method: str, path: str) -> Body:
+    def update_team_modules(self, team_modules: request.UpdateTeamModules) -> response.PartnerTeamDetails:
         """
-        Read the answer. An outcome is answered with 200 and signed, however
-        the payment itself turned out: a payment the provider declined is an
-        outcome like any other and comes back rather than being raised. The
-        signature is checked over the method and path of the request and the
-        answer's own moment and body.
-
-        Anything else is a refusal — the request never became an outcome —
-        and the status says which kind. The gateway signs most of those too,
-        but a signature does not make a refusal an outcome, so the status is
-        read first.
+        Leave the team with just the modules sent turned on, at no charge;
+        the ones only ödemehub switches stay as they are.
         """
-        payload = answer.body.decode("utf-8", errors="replace")
+        return response.PartnerTeamDetails.from_body(self._send(team_modules))
 
-        if answer.status == 200:
-            verified = self._signature.verify(
-                method,
-                path,
-                answer.body,
-                answer.header(Signature.TIMESTAMP_HEADER) or None,
-                answer.header(Signature.HEADER) or None,
-            )
+    def delete_team(self, team: request.DeleteTeam) -> response.DeletedTeam:
+        """Delete a team for good, with everything in it. Its credentials stop working at once."""
+        return response.DeletedTeam.from_body(self._send(team))
 
-            if not verified:
-                raise SignatureError("Yanıtın imzası doğrulanamadı; yanıt ödeme geçidinden gelmemiş olabilir.")
-
-            return self._decode(payload, answer.status)
-
-        message, errors = self._refusal(payload)
-
-        if answer.status == 401:
-            raise AuthenticationError(message)
-
-        if answer.status == 403:
-            raise ForbiddenError(message)
-
-        if answer.status == 404:
-            raise NotFoundError(message)
-
-        if answer.status == 422:
-            raise ValidationError(message, errors)
-
-        if answer.status == 429:
-            raise RateLimitError(message, self._retry_after(answer))
-
-        raise UnexpectedResponseError(message, answer.status)
-
-    @staticmethod
-    def _retry_after(answer: HttpResponse) -> int | None:
-        """How long the gateway asked to wait before trying again, in seconds."""
-        value = answer.header("Retry-After")
-
-        return int(value) if value is not None and value.isdigit() else None
-
-    def _refusal(self, payload: str) -> tuple[str, dict[str, list[str]]]:
+    def team_client(self, team: response.PartnerTeam, transport: Transport | None = None) -> Client:
         """
-        What a refusal says. The gateway answers in the one shape it answers
-        everything in, so what went wrong and which fields it is about are
-        found under ``result``.
+        A gateway client for one of the partner's teams, built from what
+        the partner API answered with: this client's address and timeout,
+        the team's slug and the team's own credentials. It sends through
+        this client's transport unless handed another.
         """
-        body = self._parse(payload) or {}
-        result = body.get("result") if isinstance(body.get("result"), dict) else {}
-
-        if isinstance(result.get("message"), str):
-            message = result["message"]
-        elif isinstance(body.get("message"), str):
-            message = body["message"]
-        else:
-            message = "Ödeme geçidi isteği reddetti."
-
-        if isinstance(result.get("errors"), dict):
-            errors = result["errors"]
-        elif isinstance(body.get("errors"), dict):
-            errors = body["errors"]
-        else:
-            errors = {}
-
-        return message, errors
-
-    def _decode(self, payload: str, status: int) -> Body:
-        """Read a body the signature has already vouched for."""
-        body = self._parse(payload)
-
-        if body is None:
-            raise UnexpectedResponseError(f"Ödeme geçidi {status} durumuyla okunamayan bir yanıt döndü.", status)
-
-        return body
-
-    @staticmethod
-    def _parse(payload: str) -> Body | None:
-        try:
-            body = json.loads(payload)
-        except ValueError:
-            return None
-
-        return body if isinstance(body, dict) else None
+        return Client(
+            Options(
+                base_url=self._options.base_url,
+                team=team.slug,
+                api_key=team.api_key,
+                api_secret=team.api_secret,
+                timeout=self._options.timeout,
+            ),
+            transport or self._transport,
+        )
