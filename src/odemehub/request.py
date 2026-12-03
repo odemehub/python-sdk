@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, ClassVar
 
-from .enums import AmountType, Currency, CurrencyType, Period, SubscriptionStatus, TaxMode, WebhookEvent
+from .enums import AmountType, Currency, CurrencyType, Period, POSPaymentType, SubscriptionStatus, TaxMode, WebhookEvent
 
 Body = dict[str, Any]
 
@@ -1132,6 +1132,137 @@ class RetrieveBankTransactions(Message):
         })
 
 
+# POS sales -----------------------------------------------------------------
+
+
+@dataclass(frozen=True, kw_only=True)
+class POSSaleItem:
+    """
+    One line of a POS sale, as the receipt is printed with it. The unit
+    price includes the tax, and the tax rate is always said, as a fiscal
+    receipt needs it. What the sale comes to is never sent; the gateway adds
+    the lines up, each line's discount taken off.
+    """
+
+    #: What is sold; the receipt shows the first 40 characters.
+    name: str
+    #: 1 to 9999.
+    quantity: int
+    #: The price of one, tax included, as digits with the kurus behind a point: '50.00'.
+    unit_amount: str
+    #: The tax inside the price, as a percentage: 0, 1, 10 or 20.
+    tax_rate: int
+    #: What is taken off the whole line, less than the line comes to: '10.00'.
+    discount_amount: str | None = None
+
+    def to_body(self) -> Body:
+        return _said({
+            "name": self.name,
+            "quantity": self.quantity,
+            "unit_amount": self.unit_amount,
+            "tax_rate": self.tax_rate,
+            "discount_amount": self.discount_amount,
+        })
+
+
+@dataclass(frozen=True, kw_only=True)
+class POSSalePayment:
+    """
+    One part of a split POS sale: at most one in cash and one to five by
+    card, the parts adding up to what the sale comes to.
+    """
+
+    #: ``CASH`` or ``CARD``.
+    type: POSPaymentType
+    #: The part, as digits with the kurus behind a point: '250.00'.
+    amount: str
+
+    def to_body(self) -> Body:
+        return {
+            "type": _value(self.type),
+            "amount": self.amount,
+        }
+
+
+@dataclass(frozen=True, kw_only=True)
+class CreatePOSSale(Message):
+    """
+    A sale sent to one of the team's POS devices, to be paid there and a
+    receipt printed for. The devices are added in the panel, under POS
+    Cihazları; the sale goes to the one named, or to the team's default.
+    What it comes to is not sent: the gateway adds up the lines.
+
+    A reference is rung up once, so a call sent again — a timeout, a retry —
+    never charges the customer twice. Sent again while its sale is running
+    or after it went through, the sale comes back as it is; one that
+    stopped partway on its device is carried on there, and has to be sent
+    the same as before. One that failed leaving nothing behind, or was
+    cancelled, starts over with what is sent now.
+    """
+
+    endpoint: ClassVar[str] = "create-pos-sale"
+
+    #: The merchant's own reference for the sale, at most 64 of A-Z, a-z,
+    #: 0-9, ``.``, ``_`` and ``-``.
+    reference: str
+    #: How the customer pays: ``CASH``, ``CARD``, or ``SPLIT`` into ``payments``.
+    payment_type: POSPaymentType
+    #: What is sold, 1 to 100 lines.
+    items: Sequence[POSSaleItem]
+    #: The device the sale goes to. Left out, the team's default device.
+    pos_device_token: str | None = None
+    #: Only the lira is taken; left out, the lira.
+    currency: Currency | None = None
+    #: The parts of a split sale, 2 to 6; sent only with ``payment_type`` ``SPLIT``.
+    payments: Sequence[POSSalePayment] | None = None
+
+    def to_body(self) -> Body:
+        return {
+            "pos_sale": _said({
+                "reference": self.reference,
+                "pos_device_token": self.pos_device_token,
+                "currency": _value(self.currency),
+                "payment_type": _value(self.payment_type),
+                "payments": None if self.payments is None else [payment.to_body() for payment in self.payments],
+                "items": [item.to_body() for item in self.items],
+            }),
+        }
+
+
+@dataclass(frozen=True, kw_only=True)
+class RetrievePOSSales(Retrieve):
+    """
+    POS sales asked after: one by its token, one by the merchant's
+    reference, or the ones made between two days. The Shopify POS sales
+    rung up on the team's devices are among them, with no reference but
+    their Shopify order instead.
+    """
+
+    endpoint: ClassVar[str] = "retrieve-pos-sales"
+
+
+@dataclass(frozen=True, kw_only=True)
+class CancelPOSSale(Message):
+    """
+    Giving up on a POS sale that did not go through, named by its token in
+    the address and again in the body. Only a sale sent through the
+    gateway, and only one that failed; a Shopify POS sale is cancelled from
+    Shopify POS. A split sale gives its cards back one call at a time: call
+    again while it is still ``FAILED``, until it is ``CANCELLED``.
+    """
+
+    endpoint: ClassVar[str] = "cancel-pos-sale"
+
+    #: The sale's token in the gateway.
+    token: str
+
+    def path(self) -> str:
+        return f"{self.endpoint}/{self.token}"
+
+    def to_body(self) -> Body:
+        return {"token": self.token}
+
+
 # Payment accounts ----------------------------------------------------------
 #
 # The payment account, webhook address, team and checkout requests below are
@@ -1488,7 +1619,7 @@ class CreateTeam(Message):
     #: An IANA timezone, e.g. ``Europe/Istanbul``.
     timezone: str | None = None
     #: The modules it starts with: api, orders, subscription,
-    #: payment_links, saved_cards, bank_transactions.
+    #: payment_links, saved_cards, bank_transactions, pos.
     modules: Sequence[str] | None = None
 
     def to_body(self) -> Body:
@@ -1542,7 +1673,7 @@ class UpdateTeamModules(Message):
     #: The team's slug.
     slug: str
     #: api, orders, subscription, payment_links, saved_cards,
-    #: bank_transactions. Always sent; empty turns every one of them off.
+    #: bank_transactions, pos. Always sent; empty turns every one of them off.
     modules: Sequence[str]
 
     def path(self) -> str:

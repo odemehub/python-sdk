@@ -459,6 +459,35 @@ class Client(_SignedClient):
         """
         return response.BankTransactionList.from_body(self._send(bank_transactions))
 
+    # POS sales -------------------------------------------------------------
+
+    def create_pos_sale(self, pos_sale: request.CreatePOSSale) -> response.POSSaleDetails:
+        """
+        Send a sale to one of the team's POS devices. It is queued and
+        answered at once, usually ``PENDING``, while the device waits up to
+        a minute for the card; ``retrieve_pos_sales()`` or the ``pos_sale.*``
+        webhooks say how it ended. The same reference sent again never
+        charges twice: the sale comes back, is carried on, or starts over.
+        """
+        return response.POSSaleDetails.from_body(self._send(pos_sale))
+
+    def retrieve_pos_sales(self, pos_sales: request.RetrievePOSSales | None = None) -> response.POSSaleList:
+        """
+        POS sales as they stand — by token, by the merchant's reference, or
+        the ones made between two days; the last seven days when nothing is
+        named. Shopify POS sales on the team's devices are among them.
+        """
+        return response.POSSaleList.from_body(self._send(pos_sales or request.RetrievePOSSales()))
+
+    def cancel_pos_sale(self, pos_sale: request.CancelPOSSale) -> response.POSSaleDetails:
+        """
+        Give up on a sale sent through the gateway that failed. A device
+        that refuses comes back with ``result.successful`` False rather than
+        being raised. A split sale gives its cards back one call at a time:
+        call again while its status is still ``FAILED``.
+        """
+        return response.POSSaleDetails.from_body(self._send(pos_sale))
+
     # Payment accounts ------------------------------------------------------
     #
     # This section and the two below are open only to the teams a partner

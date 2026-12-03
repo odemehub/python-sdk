@@ -118,12 +118,39 @@ class TransactionStatus(str, Enum):
         return self in (TransactionStatus.SUCCESSFUL, TransactionStatus.FAILED, TransactionStatus.EXPIRED)
 
 
+class POSSaleStatus(str, Enum):
+    """
+    Where a POS sale stands. ``PENDING`` is queued and ``PROCESSING`` is at
+    the device; ``PRINTED`` is a Shopify POS sale whose receipt is out but
+    whose order is not yet marked paid. ``COMPLETED`` is done.
+    ``UNPRINTED`` took the money but printed no receipt: send the same
+    reference again to print it. ``FAILED`` took nothing or stopped
+    partway: send it again, or cancel it.
+    """
+
+    PENDING = "pending"
+    PROCESSING = "processing"
+    PRINTED = "printed"
+    COMPLETED = "completed"
+    UNPRINTED = "unprinted"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class POSPaymentType(str, Enum):
+    """How a POS sale is paid: in cash, by card, or split into parts of both."""
+
+    CASH = "cash"
+    CARD = "card"
+    SPLIT = "split"
+
+
 class WebhookEvent(str, Enum):
     """
     What a webhook says happened. The first part is what it is about —
-    order, payment_link, subscription, transaction — and the webhook carries
-    that thing's token; a ``payment_link.*`` word carries the payer's payment
-    at the link beside it.
+    order, payment_link, subscription, transaction, pos_sale — and the
+    webhook carries that thing's token; a ``payment_link.*`` word carries
+    the payer's payment at the link beside it.
     """
 
     ORDER_PAID = "order.paid"
@@ -144,6 +171,9 @@ class WebhookEvent(str, Enum):
     TRANSACTION_EXPIRED = "transaction.expired"
     TRANSACTION_PAYMENT_REFUNDED = "transaction.payment_refunded"
     TRANSACTION_PAYMENT_CANCELLED = "transaction.payment_cancelled"
+    POS_SALE_COMPLETED = "pos_sale.completed"
+    POS_SALE_FAILED = "pos_sale.failed"
+    POS_SALE_CANCELLED = "pos_sale.cancelled"
 
 
 class PaymentStatus(str, Enum):

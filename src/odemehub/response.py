@@ -21,6 +21,8 @@ from .enums import (
     OrderStatus,
     PaymentStatus,
     Period,
+    POSPaymentType,
+    POSSaleStatus,
     RefundType,
     SecurityType,
     SubscriptionStatus,
@@ -566,14 +568,16 @@ class Webhook:
     """
     A word the gateway sent about something of the merchant's: an order
     paid, a link paid, a subscription's state changed, a payment finished,
-    money given back. It goes to the addresses the team set for the event
-    under Webhook in the panel, as plain JSON signed the way every answer is.
+    money given back, a POS sale done, failed or cancelled. It goes to the
+    addresses the team set for the event under Webhook in the panel, as
+    plain JSON signed the way every answer is.
 
     It is a notification, never the answer. It names the thing by token —
     and the payment beside it when money moved — and nothing else; ask the
     gateway what became of it (``retrieve_orders``, ``retrieve_link_payments``,
-    ``retrieve_subscriptions``, ``retrieve_payments``, by its token) and act
-    on that. A word may arrive more than once; the id tells the copies apart.
+    ``retrieve_subscriptions``, ``retrieve_payments``, ``retrieve_pos_sales``,
+    by its token) and act on that. A word may arrive more than once; the id
+    tells the copies apart.
     """
 
     #: The word's own token, the same on every delivery of it.
@@ -590,6 +594,8 @@ class Webhook:
     subscription_token: str | None
     #: The payment: for the ``transaction.*`` events, and beside the thing wherever money moved at it.
     transaction_token: str | None
+    #: The POS sale, for the ``pos_sale.*`` events.
+    pos_sale_token: str | None = None
 
     @classmethod
     def from_body(cls, body: Body) -> Webhook:
@@ -602,6 +608,7 @@ class Webhook:
             link_payment_token=_said(_object(body.get("link_payment")).get("token")),
             subscription_token=_said(_object(body.get("subscription")).get("token")),
             transaction_token=_said(_object(body.get("transaction")).get("token")),
+            pos_sale_token=_said(_object(body.get("pos_sale")).get("token")),
         )
 
 
@@ -1769,6 +1776,208 @@ class BankTransactionList:
             created_to=_said(body.get("created_to")),
             pagination=Pagination.from_body(_object(body.get("pagination"))),
             bank_transactions=[BankTransaction.from_body(_object(entry)) for entry in _list(body.get("bank_transactions"))],
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ShopifyOrder:
+    """The Shopify order a Shopify POS sale was rung up for."""
+
+    #: Shopify's own id for the order.
+    id: str
+    #: The order's name as Shopify shows it, e.g. ``#1001``.
+    name: str
+
+    @classmethod
+    def from_body(cls, shopify_order: Body) -> ShopifyOrder:
+        return cls(
+            id=_string(shopify_order.get("id")),
+            name=_string(shopify_order.get("name")),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class POSSaleDevice:
+    """The POS device a sale went to."""
+
+    #: The device's token in the gateway, which ``CreatePOSSale.pos_device_token`` names it by.
+    token: str
+    #: What the device is called in the panel, e.g. Kasa 1.
+    name: str
+
+    @classmethod
+    def from_body(cls, pos_device: Body) -> POSSaleDevice:
+        return cls(
+            token=_string(pos_device.get("token")),
+            name=_string(pos_device.get("name")),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class POSSalePayment:
+    """One part of what a POS sale was paid with: in cash, or one card."""
+
+    type: POSPaymentType | str
+    #: With the kurus behind a point: '250.00'.
+    amount: str
+    #: The bank's authorization code for a card part; None for cash or until it is paid.
+    authorization_code: str | None
+    #: When it was paid, as an ISO 8601 time in UTC; None until it is.
+    paid_at: str | None
+    #: When a card part was given back, as an ISO 8601 time in UTC; None when it was not.
+    cancelled_at: str | None
+
+    @classmethod
+    def from_body(cls, payment: Body) -> POSSalePayment:
+        return cls(
+            type=_known(POSPaymentType, payment.get("type")),
+            amount=_string(payment.get("amount")),
+            authorization_code=_said(payment.get("authorization_code")),
+            paid_at=_said(payment.get("paid_at")),
+            cancelled_at=_said(payment.get("cancelled_at")),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class POSSaleItem:
+    """One line of a POS sale, as the receipt was printed with it."""
+
+    #: The name as the receipt carries it, cut to 40 characters.
+    name: str
+    quantity: int
+    #: The price of one, tax included, with the kurus behind a point.
+    unit_amount: str
+    #: The tax inside the price, as a percentage: 0, 1, 10 or 20.
+    tax_rate: int
+    #: What was taken off the whole line; None when nothing was.
+    discount_amount: str | None
+
+    @classmethod
+    def from_body(cls, item: Body) -> POSSaleItem:
+        return cls(
+            name=_string(item.get("name")),
+            quantity=_integer(item.get("quantity")),
+            unit_amount=_string(item.get("unit_amount")),
+            tax_rate=_integer(item.get("tax_rate")),
+            discount_amount=_said(item.get("discount_amount")),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class POSSale:
+    """
+    A sale rung up on one of the team's POS devices, whether the merchant
+    sent it through the gateway or it came from Shopify POS: where it
+    stands, what was sold, how it was paid and the receipt the device
+    printed.
+    """
+
+    #: The sale's token in the gateway, which it is asked after and cancelled by.
+    token: str
+    #: The merchant's own reference for it; None for a Shopify POS sale.
+    reference: str | None
+    #: The Shopify order it was rung up for; None for a sale sent through the gateway.
+    shopify_order: ShopifyOrder | None
+    status: POSSaleStatus | str
+    #: What the lines come to, their discounts taken off, with the kurus behind a point.
+    amount: str
+    currency: Currency | str
+    payment_type: POSPaymentType | str
+    #: The parts it was paid with.
+    payments: list[POSSalePayment]
+    items: list[POSSaleItem]
+    #: The device it went to.
+    pos_device: POSSaleDevice
+    #: The receipt's number, once the device printed it.
+    receipt_no: str | None
+    #: The bank's authorization code for a sale paid by card.
+    authorization_code: str | None
+    #: What the device called its refusal, e.g. ERR_NO_PAPER, for a sale that stopped.
+    error_code: str | None
+    #: Why it stopped, written for a person.
+    error_message: str | None
+    #: Whether it was rung up in the test environment.
+    is_test: bool
+    #: When it went through, as an ISO 8601 time in UTC; None until it does.
+    completed_at: str | None
+    created_at: str | None
+
+    @classmethod
+    def from_body(cls, pos_sale: Body) -> POSSale:
+        shopify_order = pos_sale.get("shopify_order")
+
+        return cls(
+            token=_string(pos_sale.get("token")),
+            reference=_said(pos_sale.get("reference")),
+            shopify_order=ShopifyOrder.from_body(shopify_order) if isinstance(shopify_order, dict) else None,
+            status=_known(POSSaleStatus, pos_sale.get("status")),
+            amount=_string(pos_sale.get("amount")),
+            currency=_known(Currency, pos_sale.get("currency")),
+            payment_type=_known(POSPaymentType, pos_sale.get("payment_type")),
+            payments=[POSSalePayment.from_body(_object(entry)) for entry in _list(pos_sale.get("payments"))],
+            items=[POSSaleItem.from_body(_object(entry)) for entry in _list(pos_sale.get("items"))],
+            pos_device=POSSaleDevice.from_body(_object(pos_sale.get("pos_device"))),
+            receipt_no=_said(pos_sale.get("receipt_no")),
+            authorization_code=_said(pos_sale.get("authorization_code")),
+            error_code=_said(pos_sale.get("error_code")),
+            error_message=_said(pos_sale.get("error_message")),
+            is_test=_boolean(pos_sale.get("is_test")),
+            completed_at=_said(pos_sale.get("completed_at")),
+            created_at=_said(pos_sale.get("created_at")),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class POSSaleDetails:
+    """
+    A POS sale, as the gateway answers when it is sent or cancelled. A sale
+    is queued and answered at once, usually ``PENDING``; ask after it with
+    ``retrieve_pos_sales()`` or wait for its webhook. A device that refuses
+    a cancellation is an outcome like any other: it arrives here with
+    ``result.successful`` False, the reason in ``result.message``, and the
+    sale as it was.
+    """
+
+    result: Result
+    pos_sale: POSSale | None
+
+    @classmethod
+    def from_body(cls, body: Body) -> POSSaleDetails:
+        pos_sale = body.get("pos_sale")
+
+        return cls(
+            result=Result.from_body(body),
+            pos_sale=POSSale.from_body(pos_sale) if isinstance(pos_sale, dict) else None,
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class POSSaleList:
+    """
+    POS sales asked after, a page at a time, oldest first, and an empty
+    page when nothing matched. The days are the ones the gateway used, when
+    the sales were asked for by the days they were made on: the ones asked
+    for, or the last seven when none were.
+    """
+
+    result: Result
+    #: The first day listed, ``YYYY-MM-DD`` in the team's timezone; None
+    #: when they were asked for by token or reference.
+    created_from: str | None
+    #: The last day listed, the same way.
+    created_to: str | None
+    #: Which page this is; ask for ``page + 1`` while ``has_more()``.
+    pagination: Pagination
+    pos_sales: list[POSSale]
+
+    @classmethod
+    def from_body(cls, body: Body) -> POSSaleList:
+        return cls(
+            result=Result.from_body(body),
+            created_from=_said(body.get("created_from")),
+            created_to=_said(body.get("created_to")),
+            pagination=Pagination.from_body(_object(body.get("pagination"))),
+            pos_sales=[POSSale.from_body(_object(entry)) for entry in _list(body.get("pos_sales"))],
         )
 
 
