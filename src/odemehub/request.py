@@ -63,14 +63,17 @@ class Message:
 class Address:
     """
     Where a customer is billed, or where their goods go. A payment and a
-    kept card need the whole of the eight person fields on the billing
-    address, unless the team fills what is left out from its default payer
+    kept card need the person fields on the billing address, unless the team fills what is left out from its default payer
     (Varsayılan Ödeyen); an order or a subscription takes whatever is known
     and asks the payer for the rest on the checkout page.
 
     The three company fields are read on the billing address only, and
     always together: the gateway turns down an address that names one of
     them without the others, and a shipping address that names any of them.
+
+    Outside Türkiye (``country`` other than ``TR``) the province is the city,
+    the district is the state or region and may be left out, and so may the
+    postal code anywhere.
     """
 
     firstname: str | None = None
@@ -81,6 +84,8 @@ class Address:
     district: str | None = None
     province: str | None = None
     country: str | None = None
+    #: Optional everywhere; asked of a customer abroad.
+    postal_code: str | None = None
     #: The company the customer is billed as. Billing address only: a
     #: shipping address that carries any of the three is turned down.
     company_title: str | None = None
@@ -97,6 +102,7 @@ class Address:
             "district": self.district,
             "province": self.province,
             "country": self.country,
+            "postal_code": self.postal_code,
             "company_title": self.company_title,
             "tax_number": self.tax_number,
             "tax_office": self.tax_office,
@@ -121,7 +127,7 @@ class Customer:
     #: The key the merchant keeps this customer under in its own system.
     reference: str | None = None
     billing_address: Address | None = None
-    #: The eight person fields only; the gateway turns down a shipping
+    #: The person fields only; the gateway turns down a shipping
     #: address that carries the company fields.
     shipping_address: Address | None = None
 
@@ -148,7 +154,7 @@ class PaymentCustomer:
     card and a card kept on its own have to carry it.
     """
 
-    #: All eight person fields, unless the team fills what is left out from its
+    #: The person fields, unless the team fills what is left out from its
     #: default payer; the three company fields together or not at all. Left
     #: out, it is not sent, which only a team with a default payer may do.
     billing_address: Address | None = None

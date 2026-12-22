@@ -70,7 +70,7 @@ from odemehub.request import Address, Card, PaymentCustomer, RegularPayment
 
 customer = PaymentCustomer(
     reference="musteri-88",            # sizdeki müşteri anahtarı; kart saklanacaksa zorunlu
-    billing_address=Address(           # sekiz alanın hepsi zorunlu (Varsayılan Ödeyen açıksa eksik olabilir)
+    billing_address=Address(           # kişi alanları zorunlu (Varsayılan Ödeyen açıksa eksik olabilir)
         firstname="Ahmet", lastname="Yılmaz",
         email="ahmet@ornek.com", phone="05551112233",
         address="Kızılırmak Mah. Dumlupınar Blv. No:3",
@@ -111,7 +111,9 @@ Kayıtlı kartla ödemede `card` yerine `saved_card_token` verilir; ödeme kart�
 
 Ödeme ve kart saklama müşteriyi `PaymentCustomer` ile alır: yalnızca `reference` ve `billing_address`. Gönderim adresi sipariş ve aboneliğe aittir; onlar `Customer` alır.
 
-**Varsayılan Ödeyen.** Panelde **Ödeme Ayarları → Varsayılan Ödeyen** açıksa fatura adresinin alanlarını eksik bırakabilir, `billing_address`'i hiç vermeyebilirsiniz; ödemede `customer` da verilmeyebilir. Verilmeyen alanlar gövdeye yazılmaz, ödeme sağlayıcısına varsayılan ödeyenin bilgisiyle gider. Kart saklarken `customer.reference` yine zorunludur. Ayar kapalıyken sekiz alanın hepsi zorunludur; eksik istek 422 (`ValidationError`) alır.
+**Varsayılan Ödeyen.** Panelde **Ödeme Ayarları → Varsayılan Ödeyen** açıksa fatura adresinin alanlarını eksik bırakabilir, `billing_address`'i hiç vermeyebilirsiniz; ödemede `customer` da verilmeyebilir. Verilmeyen alanlar gövdeye yazılmaz, ödeme sağlayıcısına varsayılan ödeyenin bilgisiyle gider. Kart saklarken `customer.reference` yine zorunludur. Ayar kapalıyken kişi alanları zorunludur; eksik istek 422 (`ValidationError`) alır.
+
+**Yurt dışı adres.** `country` `TR` değilse `province` şehirdir, `district` eyalet / bölgedir ve verilmeyebilir. `postal_code` her ülkede isteğe bağlıdır. Türkiye'de `district` zorunludur.
 
 **Müşteriler.** `customer.reference` gönderdiğiniz ödeme başarılı olunca geçit müşteriyi o referansla çalışma alanınızın müşteri listesine yazar ya da günceller; başarısız ödeme müşteriye dokunmaz. Referans göndermezseniz ödeme yine alınır ama müşteri kaydedilmez ve kart saklanamaz. Saklanan kart müşteriye bağlanır; müşterinin son ödeme yaptığı kart varsayılan kartı olur.
 
@@ -181,7 +183,7 @@ answer.order.checkout_url      # müşteriyi buraya gönderin
 answer.order.amount            # geçidin hesapladığı toplam
 ```
 
-Müşteri istediğiniz kadarıyla verilir: yalnız `reference`, fatura adresi (`billing_address`), gönderim adresi (`shipping_address`) ya da hiçbiri. Gönderim adresi yalnızca sekiz kişi alanını alır; `company_title`, `tax_number` ya da `tax_office` içeren gönderim adresi 422 (`ValidationError`) ile reddedilir. Verilmeyenler ödeme sayfasında sorulur. Referans verilmezse ödeyen müşteri listenize yazılmaz. `save_as_product=True` olan kalem referansıyla ürün listenize yazılır (referans zorunlu). Gönderim yöntemleri istekte gönderilmez: panelinizdeki **Gönderim Yöntemleri** listesinden ödeyenin adresine uyanlar sunulur.
+Müşteri istediğiniz kadarıyla verilir: yalnız `reference`, fatura adresi (`billing_address`), gönderim adresi (`shipping_address`) ya da hiçbiri. Gönderim adresi yalnızca kişi alanlarını (posta kodu dahil) alır; `company_title`, `tax_number` ya da `tax_office` içeren gönderim adresi 422 (`ValidationError`) ile reddedilir. Verilmeyenler ödeme sayfasında sorulur. Referans verilmezse ödeyen müşteri listenize yazılmaz. `save_as_product=True` olan kalem referansıyla ürün listenize yazılır (referans zorunlu). Gönderim yöntemleri istekte gönderilmez: panelinizdeki **Gönderim Yöntemleri** listesinden ödeyenin adresine uyanlar sunulur.
 
 **Müşteri kilidi.** `locks_customer=True` gönderilirse ödeme sayfası müşteri bilgisi sormaz; gönderdiğiniz müşteriyi değiştirilemez şekilde gösterir ve ödemeyi onunla alır. Bu durumda fatura adresi eksiksiz olmalıdır; `requires_shipping=True` ise gönderim adresi de (gönderilmezse fatura adresi kullanılır). Eksik alan varsa geçit `ValidationError` ile reddeder.
 
@@ -714,6 +716,10 @@ Sınırlar çalışma alanı başına ve dakikalıktır:
 | 60 istek / dk | iş ortağı API'si (`PartnerClient`), iş ortağı başına |
 
 Aşıldığında 429 ve `RateLimitError` döner; `retry_after` kadar bekleyip aynı isteği yeniden gönderin.
+
+## 1.0.10'daki değişiklikler
+
+- **Posta kodu:** istek ve yanıt `Address`'ine `postal_code` eklendi; her ülkede isteğe bağlı. Türkiye dışında (`country` `TR` değilse) `district` (eyalet / bölge) de isteğe bağlıdır, `province` şehirdir. Kırıcı değişiklik yok.
 
 ## 1.0.9'daki değişiklikler
 

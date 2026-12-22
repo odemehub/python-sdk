@@ -242,6 +242,7 @@ class Address:
     company_title: str | None
     tax_number: str | None
     tax_office: str | None
+    postal_code: str | None = None
 
     @classmethod
     def from_body(cls, address: Body) -> Address:
@@ -257,6 +258,7 @@ class Address:
             company_title=_said(address.get("company_title")),
             tax_number=_said(address.get("tax_number")),
             tax_office=_said(address.get("tax_office")),
+            postal_code=_said(address.get("postal_code")),
         )
 
 
