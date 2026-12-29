@@ -570,7 +570,8 @@ class Webhook:
     """
     A word the gateway sent about something of the merchant's: an order
     paid, a link paid, a subscription's state changed, a payment finished,
-    money given back, a POS sale done, failed or cancelled. It goes to the
+    money given back, a POS sale done, failed or given up on, money moved on
+    a bank account. It goes to the
     addresses the team set for the event under Webhook in the panel, as
     plain JSON signed the way every answer is.
 
@@ -578,7 +579,7 @@ class Webhook:
     and the payment beside it when money moved — and nothing else; ask the
     gateway what became of it (``retrieve_orders``, ``retrieve_link_payments``,
     ``retrieve_subscriptions``, ``retrieve_payments``, ``retrieve_pos_sales``,
-    by its token) and act on that. A word may arrive more than once; the id
+    ``retrieve_bank_transactions``, by its token) and act on that. A word may arrive more than once; the id
     tells the copies apart.
     """
 
@@ -598,6 +599,8 @@ class Webhook:
     transaction_token: str | None
     #: The POS sale, for the ``pos_sale.*`` events.
     pos_sale_token: str | None = None
+    #: The bank movement, for the ``bank_transaction.*`` events.
+    bank_transaction_token: str | None = None
 
     @classmethod
     def from_body(cls, body: Body) -> Webhook:
@@ -611,6 +614,7 @@ class Webhook:
             subscription_token=_said(_object(body.get("subscription")).get("token")),
             transaction_token=_said(_object(body.get("transaction")).get("token")),
             pos_sale_token=_said(_object(body.get("pos_sale")).get("token")),
+            bank_transaction_token=_said(_object(body.get("bank_transaction")).get("token")),
         )
 
 
@@ -1828,6 +1832,10 @@ class POSSalePayment:
     paid_at: str | None
     #: When a card part was given back, as an ISO 8601 time in UTC; None when it was not.
     cancelled_at: str | None
+    #: The card's scheme for a card part, once it is paid; None when the device does not say.
+    scheme: CardScheme | str | None = None
+    #: The card's last four digits, the same way.
+    last_four_digit: str | None = None
 
     @classmethod
     def from_body(cls, payment: Body) -> POSSalePayment:
@@ -1837,6 +1845,8 @@ class POSSalePayment:
             authorization_code=_said(payment.get("authorization_code")),
             paid_at=_said(payment.get("paid_at")),
             cancelled_at=_said(payment.get("cancelled_at")),
+            scheme=_optional_known(CardScheme, payment.get("scheme")),
+            last_four_digit=_said(payment.get("last_four_digit")),
         )
 
 
@@ -1874,7 +1884,7 @@ class POSSale:
     printed.
     """
 
-    #: The sale's token in the gateway, which it is asked after and cancelled by.
+    #: The sale's token in the gateway, which it is asked after and given up on by.
     token: str
     #: The merchant's own reference for it; None for a Shopify POS sale.
     reference: str | None
@@ -1903,6 +1913,10 @@ class POSSale:
     #: When it went through, as an ISO 8601 time in UTC; None until it does.
     completed_at: str | None
     created_at: str | None
+    #: The scheme of the card it was paid with; None until it is paid, or when the device does not say.
+    scheme: CardScheme | str | None = None
+    #: The last four digits of that card, the same way.
+    last_four_digit: str | None = None
 
     @classmethod
     def from_body(cls, pos_sale: Body) -> POSSale:
@@ -1926,16 +1940,18 @@ class POSSale:
             is_test=_boolean(pos_sale.get("is_test")),
             completed_at=_said(pos_sale.get("completed_at")),
             created_at=_said(pos_sale.get("created_at")),
+            scheme=_optional_known(CardScheme, pos_sale.get("scheme")),
+            last_four_digit=_said(pos_sale.get("last_four_digit")),
         )
 
 
 @dataclass(frozen=True, kw_only=True)
 class POSSaleDetails:
     """
-    A POS sale, as the gateway answers when it is sent or cancelled. A sale
+    A POS sale, as the gateway answers when it is sent or given up on. A sale
     is queued and answered at once, usually ``PENDING``; ask after it with
     ``retrieve_pos_sales()`` or wait for its webhook. A device that refuses
-    a cancellation is an outcome like any other: it arrives here with
+    that step is an outcome like any other: it arrives here with
     ``result.successful`` False, the reason in ``result.message``, and the
     sale as it was.
     """

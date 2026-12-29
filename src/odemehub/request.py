@@ -1103,7 +1103,9 @@ class DeleteBankAccount(Message):
 @dataclass(frozen=True, kw_only=True)
 class RetrieveBankTransactions(Message):
     """
-    The movements on one or more bank accounts, named by their tokens,
+    One movement, named by its own ``token`` alone as a
+    ``bank_transaction.*`` webhook names it, or the movements on one or
+    more bank accounts, named by their tokens,
     booked between two days as ``YYYY-MM-DD`` in the team's own timezone,
     both included and at most seven days apart; the last seven when none
     are given. The days are the bank's: the day it booked the movement, not
@@ -1116,8 +1118,10 @@ class RetrieveBankTransactions(Message):
 
     endpoint: ClassVar[str] = "retrieve-bank-transactions"
 
-    #: The accounts' tokens, one to fifty.
-    bank_account_tokens: Sequence[str]
+    #: The movement's own token. Given alone, without accounts or days.
+    token: str | None = None
+    #: The accounts' tokens, one to fifty; left out only when ``token`` is given.
+    bank_account_tokens: Sequence[str] | None = None
     #: The first day, as ``YYYY-MM-DD``. Given together with ``created_to``.
     created_from: str | None = None
     #: The last day, as ``YYYY-MM-DD``, at most six days after the first.
@@ -1130,7 +1134,8 @@ class RetrieveBankTransactions(Message):
 
     def to_body(self) -> Body:
         return _said({
-            "bank_account_tokens": list(self.bank_account_tokens),
+            "token": self.token,
+            "bank_account_tokens": None if self.bank_account_tokens is None else list(self.bank_account_tokens),
             "created_from": self.created_from,
             "created_to": self.created_to,
             "page": self.page,
@@ -1203,7 +1208,7 @@ class CreatePOSSale(Message):
     or after it went through, the sale comes back as it is; one that
     stopped partway on its device is carried on there, and has to be sent
     the same as before. One that failed leaving nothing behind, or was
-    cancelled, starts over with what is sent now.
+    given up on, starts over with what is sent now.
     """
 
     endpoint: ClassVar[str] = "create-pos-sale"
@@ -1248,16 +1253,16 @@ class RetrievePOSSales(Retrieve):
 
 
 @dataclass(frozen=True, kw_only=True)
-class CancelPOSSale(Message):
+class AbandonPOSSale(Message):
     """
     Giving up on a POS sale that did not go through, named by its token in
     the address and again in the body. Only a sale sent through the
-    gateway, and only one that failed; a Shopify POS sale is cancelled from
+    gateway, and only one that failed; a Shopify POS sale is given up on in
     Shopify POS. A split sale gives its cards back one call at a time: call
-    again while it is still ``FAILED``, until it is ``CANCELLED``.
+    again while it is still ``FAILED``, until it is ``ABANDONED``.
     """
 
-    endpoint: ClassVar[str] = "cancel-pos-sale"
+    endpoint: ClassVar[str] = "abandon-pos-sale"
 
     #: The sale's token in the gateway.
     token: str

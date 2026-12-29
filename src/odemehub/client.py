@@ -452,7 +452,9 @@ class Client(_SignedClient):
 
     def retrieve_bank_transactions(self, bank_transactions: request.RetrieveBankTransactions) -> response.BankTransactionList:
         """
-        The movements on bank accounts, by the accounts' tokens, over seven
+        One bank movement by its token, as a ``bank_transaction.*`` webhook
+        names it, or the movements on bank accounts, by the accounts'
+        tokens, over seven
         days at most — the last seven when none are named — a page at a
         time. They are read from what the gateway keeps, which it reads from
         the bank within the hour.
@@ -479,7 +481,7 @@ class Client(_SignedClient):
         """
         return response.POSSaleList.from_body(self._send(pos_sales or request.RetrievePOSSales()))
 
-    def cancel_pos_sale(self, pos_sale: request.CancelPOSSale) -> response.POSSaleDetails:
+    def abandon_pos_sale(self, pos_sale: request.AbandonPOSSale) -> response.POSSaleDetails:
         """
         Give up on a sale sent through the gateway that failed. A device
         that refuses comes back with ``result.successful`` False rather than

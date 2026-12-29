@@ -125,7 +125,8 @@ class POSSaleStatus(str, Enum):
     whose order is not yet marked paid. ``COMPLETED`` is done.
     ``UNPRINTED`` took the money but printed no receipt: send the same
     reference again to print it. ``FAILED`` took nothing or stopped
-    partway: send it again, or cancel it.
+    partway: send it again, or give up on it. ``ABANDONED`` was given up on;
+    ``REFUNDED`` was done and then given back.
     """
 
     PENDING = "pending"
@@ -134,7 +135,8 @@ class POSSaleStatus(str, Enum):
     COMPLETED = "completed"
     UNPRINTED = "unprinted"
     FAILED = "failed"
-    CANCELLED = "cancelled"
+    ABANDONED = "abandoned"
+    REFUNDED = "refunded"
 
 
 class POSPaymentType(str, Enum):
@@ -148,8 +150,8 @@ class POSPaymentType(str, Enum):
 class WebhookEvent(str, Enum):
     """
     What a webhook says happened. The first part is what it is about —
-    order, payment_link, subscription, transaction, pos_sale — and the
-    webhook carries that thing's token; a ``payment_link.*`` word carries
+    order, payment_link, subscription, transaction, pos_sale,
+    bank_transaction — and the webhook carries that thing's token; a ``payment_link.*`` word carries
     the payer's payment at the link beside it.
     """
 
@@ -173,7 +175,9 @@ class WebhookEvent(str, Enum):
     TRANSACTION_PAYMENT_CANCELLED = "transaction.payment_cancelled"
     POS_SALE_COMPLETED = "pos_sale.completed"
     POS_SALE_FAILED = "pos_sale.failed"
-    POS_SALE_CANCELLED = "pos_sale.cancelled"
+    POS_SALE_ABANDONED = "pos_sale.abandoned"
+    BANK_TRANSACTION_RECEIVED = "bank_transaction.received"
+    BANK_TRANSACTION_SENT = "bank_transaction.sent"
 
 
 class PaymentStatus(str, Enum):
